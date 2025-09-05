@@ -1,0 +1,21 @@
+# Git files
+.git/
+.gitignore
+
+# Python cache and virtual environment files
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Local configuration files
+.env
+*.env.local
+
+# Docker files
+Dockerfile
+.dockerignore
+
+# IDE settings
+.idea/
+.vscode/

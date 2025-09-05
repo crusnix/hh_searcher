@@ -8,22 +8,63 @@ from dotenv import load_dotenv
 import time
 from urllib.parse import urlencode, unquote_plus
 import re
+import string
+from urllib.parse import quote_plus
 
 load_dotenv()
+CERT_PATH = "/etc/ssl/certs/fortebank_full_chain.pem"
+
+"""
+proxy_url = "http://@headproxy03.fortebank.com:8080"
+proxies = {
+   'http': proxy_url,
+   'https': proxy_url,
+}
+"""
+
+PROXY_HOST = "headproxy03.fortebank.com"
+PROXY_PORT = "8080"
+proxy_url = f"http://{PROXY_HOST}:{PROXY_PORT}"
+
+# 2. Create a single dictionary for all request arguments
+REQUEST_ARGS = {
+    "proxies": {
+        "http": proxy_url,
+        "https": proxy_url,
+    },
+    "verify": CERT_PATH,  # The crucial part to prevent SSLError
+    "timeout": (10, 30) # Good practice to have timeouts
+}
+print(f"DEBUG: Using request arguments: {REQUEST_ARGS}")
 
 # --- Эти функции можно оставить без изменений ---
 def get_access_token():
-    token = os.getenv("ACCESS_TOKEN")
-    if not token:
+    #token = os.getenv("ACCESS_TOKEN")
+    CHARS_TO_STRIP = string.whitespace + "\"' "
+    
+    # Get the raw value from the environment
+    raw_token = os.getenv("ACCESS_TOKEN")
+    print(f"DEBUG: Access token retrieved: {raw_token})")
+    if not raw_token:
         st.error("Токен доступа ACCESS_TOKEN не найден в .env файле.")
+        return None
+    token = raw_token.strip(CHARS_TO_STRIP)
+    token = "USERLJM7M3Q0GHJPT50680H1KQ71N202HRTJD52DGDVUJSN8JOBJG10D541PRIG0"
+    print(f"DEBUG: Access token retrieved: {token})")
+
     return token
 
 def get_current_user_info():
     access_token = get_access_token()
     if not access_token: return None
-    headers = {"Authorization": f"Bearer {access_token}", "User-Agent": "ForteTalent/1.3"}
+    headers = {"Authorization": f"Bearer {access_token}", "User-Agent": "ForteTalent/1.3 (ddemeubay@fortebank.com)"}
     url = "https://api.hh.ru/me"
-    response = requests.get(url, headers=headers)
+    
+    print("DEBUG: Calling get_current_user_info...")
+    response = requests.get(url, headers=headers, **REQUEST_ARGS)
+    print(f"DEBUG: get_current_user_info response status: {response.status_code}")
+    if response.status_code != 200:
+        print(f"DEBUG: get_current_user_info error response: {response.text}")
     if response.status_code == 200:
         return response.json()
     return None
@@ -37,7 +78,10 @@ def get_area_dictionary():
     Преобразует древовидную структуру в плоский словарь для selectbox.
     """
     try:
-        response = requests.get("https://api.hh.ru/areas", timeout=10)
+        
+        print(f"DEBUG: Calling get_area_dictionary ...")
+        response = requests.get("https://api.hh.ru/areas", **REQUEST_ARGS)
+        print(f"DEBUG: get_area_dictionary response status: {response.status_code}")
         response.raise_for_status()
         all_countries = response.json()
         
@@ -80,32 +124,46 @@ def get_area_dictionary():
 def get_managers(employer_id="24761"):
     access_token = get_access_token()
     if not access_token: return []
-    headers = {"Authorization": f"Bearer {access_token}", "User-Agent": "ForteTalent/1.3"}
+    headers = {"Authorization": f"Bearer {access_token}", "User-Agent": "ForteTalent/1.3 (ddemeubay@fortebank.com)"}
     url = f"https://api.hh.ru/employers/{employer_id}/managers"
-    response = requests.get(url, headers=headers)
+    print(f"DEBUG: Calling get_managers for employer_id {employer_id}...")
+    response = requests.get(url, headers=headers, **REQUEST_ARGS)
+    print(f"DEBUG: get_managers response status: {response.status_code}")
     if response.status_code == 200:
-        return response.json().get('items', [])
-    return []
+        data = response.json().get('items', [])
+        print(f"DEBUG: Found {len(data)} managers.")
+        return data
+    else:
+        print(f"DEBUG: get_managers error response: {response.text}")
+        return []
 
 def get_active_vacancies(manager_ids, employer_id="24761"):
     access_token = get_access_token()
     if not access_token: return []
-    headers = {"Authorization": f"Bearer {access_token}", "User-Agent": "ForteTalent/1.3"}
+    headers = {"Authorization": f"Bearer {access_token}", "User-Agent": "ForteTalent/1.3 (ddemeubay@fortebank.com)"}
     all_vacancies = []
+    print(f"DEBUG: Calling get_active_vacancies for manager_ids: {manager_ids}")
     for manager_id in manager_ids:
         url = f"https://api.hh.ru/employers/{employer_id}/vacancies/active"
         params = {"page": 0, "per_page": 50, "manager_id": manager_id}
-        response = requests.get(url, headers=headers, params=params)
+
+        response = requests.get(url, headers=headers, params=params, **REQUEST_ARGS)
+        print(f"DEBUG: get_active_vacancies for manager {manager_id} status: {response.status_code}")
         if response.status_code == 200:
-            all_vacancies.extend(response.json().get('items', []))
+            vacancies = response.json().get('items', [])
+            print(f"DEBUG: Found {len(vacancies)} vacancies for manager {manager_id}.")
+            all_vacancies.extend(vacancies)
+        else:
+            print(f"DEBUG: get_active_vacancies for manager {manager_id} error: {response.text}")
+    print(f"DEBUG: Total active vacancies found: {len(all_vacancies)}")
     return all_vacancies
 
 def get_vacancy_details(vacancy_id):
     url = f"https://api.hh.ru/vacancies/{vacancy_id}"
-    headers = {"User-Agent": "ForteTalent/1.3"}
+    headers = {"User-Agent": "ForteTalent/1.3 (ddemeubay@fortebank.com)"}
     for attempt in range(3):
         try:
-            response = requests.get(url, headers=headers, timeout=10)
+            response = requests.get(url, headers=headers, **REQUEST_ARGS)
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException as e:
@@ -167,13 +225,16 @@ def clean_vacancy_description(html_description):
 @st.cache_data(show_spinner="Анализ вакансии с помощью AI...")
 def generate_keywords_with_openai(vacancy_name, cleaned_vacancy_text):
     """
-    Вызывает OpenAI ОДИН РАЗ на вакансию (благодаря кэшу Streamlit),
-    чтобы сгенерировать максимально полный набор ключевых слов.
-    Принимает только необходимые, неизменяемые части для кэширования.
+    Вызывает кастомный DMZ-эндпоинт для анализа вакансии и генерации ключевых слов.
+    Использует прямые 'requests' вызовы, а не библиотеку OpenAI.
     """
-    openai.api_key = os.getenv("OPENAI_API_KEY")
-    if not openai.api_key:
-        st.error("Ключ OPENAI_API_KEY не найден.")
+    #dmz_url = os.getenv("OPENAI_DMZ_URL")
+    dmz_url = "https://dl-ai-dev-app01-uv01.fortebank.com/openai/v1"
+    # This model name should likely be set in your .env file as well
+    model_name = os.getenv("OPENAI_MODEL", "gpt-4.1-mini") 
+
+    if not dmz_url:
+        st.error("URL для DMZ (OPENAI_DMZ_URL) не найден в .env файле.")
         return None
 
     full_text_for_ai = f"Название: {vacancy_name}\n\nОписание:\n{cleaned_vacancy_text}"
@@ -203,107 +264,116 @@ def generate_keywords_with_openai(vacancy_name, cleaned_vacancy_text):
 
     ВЕРНИ ТОЛЬКО JSON.
     """
+    # Combine the system prompt and user content into a single prompt,
+    # as the custom endpoint seems to take a single "Content" field.
+    final_prompt = f"{system_prompt}\n\nВакансия:\n{full_text_for_ai}"
+
+    response_format = json.dumps({
+    "type": "json_schema",
+    "json_schema": {
+        "name": "chatbot_response",
+        "strict": True,
+        "schema": {
+        "type": "object",
+        "properties": {
+            "response": {"type": "string"},
+            "category": {"type": "integer"}
+        },
+        "required": ["response", "category"],
+        "additionalProperties": False
+        }
+    }
+    })
+
+    # Construct the payload exactly like in the example file.
+    payload = {
+        "Model": model_name,
+        "Content": final_prompt,
+        "Temperature": 0.1,  # Keep temperature low for predictable JSON output
+        "MaxTokens": 2048,   # Give it enough tokens to generate the JSON
+        "ResponseFormat": response_format
+        # We don't need the complex "ResponseFormat" from the example,
+        # as we are asking for a simple JSON object in the prompt itself.
+    }
+
+    headers = {
+      'Content-Type': 'application/json'
+    }
+
+    # The full URL for the request
+    request_url = f"{dmz_url}/completions"
+    
     try:
-        response = openai.chat.completions.create(
-            model="gpt-4.1-mini",
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": f"Вакансия:\n{full_text_for_ai}"}
-            ],
-            response_format={"type": "json_object"}, temperature=0.1)
-        return json.loads(response.choices[0].message.content)
-    except Exception as e:
-        st.error(f"Ошибка при обращении к OpenAI API: {e}")
-        return None
+        # Use _get_proxies() for this call as well, in case the DMZ is also behind the proxy.
+        # Set verify=False to handle potential self-signed SSL certificates on the internal network.
+        response = requests.post(
+            request_url,
+            headers=headers,
+            json=payload,
+            #**_get_request_args(),
+            proxies={"https": None},
+            verify=False, # IMPORTANT: Based on your example's logic
+            timeout=90 # Give the model ample time to respond
+        )
+        response.raise_for_status() # This will raise an error for 4xx or 5xx status codes
 
-def advanced_search_resumes_old(structured_keywords, search_filters, mode="Средний"):
-    access_token = get_access_token()
-    if not access_token: return None
-    headers = {"Authorization": f"Bearer {access_token}", "User-Agent": "ForteTalent/1.5"}
-
-    def format_keyword(kw):
-        kw = kw.strip()
-        if not kw: return None
-        if '/' in kw: return f"({' AND '.join(kw.split('/'))})"
-        if ' ' in kw: return f'"{kw}"'
-        return kw
-
-    def build_main_query_text(kw, query_mode, user_job_title=None, bank_only=False):
-        def format_list(keywords):
-            return [f for k in keywords if (f := format_keyword(k))]
-
-        must_have = format_list(kw.get("must_have", []))
-        technologies = format_list(kw.get("technologies", []))
-        domain = format_list(kw.get("domain", []))
-
-        query_parts = []
-
-        # --- ИЗМЕНЕНИЕ: Сначала добавляем жесткие фильтры от пользователя ---
-        if user_job_title:
-            query_parts.append(format_keyword(user_job_title))
-        if bank_only:
-            query_parts.append("банк")
-
-        # --- Затем добавляем гибкую логику по ключевым словам в зависимости от режима ---
-        ai_parts = []
-        if query_mode == "Строгий":
-            if must_have: ai_parts.append(f"({' AND '.join(must_have)})")
-            if technologies: ai_parts.append(f"({' OR '.join(technologies)})")
-            if domain: ai_parts.append(f"({' OR '.join(domain)})")
-        elif query_mode == "Средний":
-            if must_have: ai_parts.append(f"({' AND '.join(must_have)})")
-            combined_or = technologies + domain
-            if combined_or: ai_parts.append(f"({' OR '.join(combined_or)})")
-        else:  # Обширный
-            all_keywords = must_have + technologies + domain
-            if all_keywords: ai_parts.append(f"({' OR '.join(all_keywords)})")
-
-        if ai_parts:
-            # Объединяем AI-части в одну группу в скобках, чтобы они не конфликтовали с жесткими фильтрами
-            query_parts.append(f"({' AND '.join(ai_parts)})")
+        # The example code suggests the actual content might be wrapped.
+        # Let's try to parse it directly first, and fall back to the example's complex parsing if needed.
+        try:
+            # First, assume the response body is pure JSON from the AI
+            #response_data = response.json()
+            raw_text = response.text
         
-        
-        return " AND ".join(filter(None, query_parts))
-
-    # --- ИЗМЕНЕНИЕ: Извлекаем новые фильтры перед API вызовом ---
-    # Мы извлекаем их, чтобы они не попали в `params` напрямую, т.к. они влияют на поле `text`
-    user_job_title = search_filters.pop("user_job_title", None)
-    bank_only = search_filters.pop("bank_only", False)
-    
-    # Теперь `search_filters` содержит только "чистые" API-параметры (area, language, etc.)
-
-    strategies = []
-    kw = structured_keywords
-    main_query_text = build_main_query_text(kw, mode, user_job_title, bank_only)
-    
-    if main_query_text:
-        strategies.append({"name": f"Main Search ({mode})", "params": {"text": main_query_text}, "score": 10})
-
-    found_resumes = {}
-    base_url = "https://api.hh.ru/resumes"
-    print("\n--- DEBUG: ГЕНЕРАЦИЯ ПОИСКОВЫХ ЗАПРОСОВ ---")
-    with st.spinner(f"Выполняю поиск в режиме '{mode}'..."):
-        for strategy in strategies:
-            # `search_filters` уже не содержит наши кастомные поля
-            current_params = {**search_filters, **strategy["params"]}
-            query_string = urlencode(current_params, doseq=True)
-            human_readable_url = unquote_plus(f"{base_url}?{query_string}")
-            print(f"[*] Стратегия '{strategy['name']}':\n    {human_readable_url}\n")
+        # Find the starting point of the actual OpenAI JSON response
+            json_start_index = raw_text.find('{"choices":')
             
-            try:
-                response = requests.get(base_url, headers=headers, params=current_params, timeout=15)
-                response.raise_for_status()
-                data = response.json()
-                for resume in data.get("items", []):
-                    resume_id = resume["id"]
-                    if resume_id not in found_resumes:
-                        found_resumes[resume_id] = {"data": resume, "score": 0}
-                    found_resumes[resume_id]["score"] += strategy["score"]
-            except requests.exceptions.RequestException as e:
-                st.warning(f"Ошибка при поиске по стратегии '{strategy['name']}': {e}")
-    
-    if not found_resumes: return {"found": 0, "items": []}
-    return {"found": len(found_resumes), "items": sorted(list(found_resumes.values()), key=lambda x: x["score"], reverse=True)}
+            if json_start_index == -1:
+                print("ОШИБКА: Не удалось найти начало JSON-ответа ('{\"choices\":') от OpenAI.")
+                print("Полный ответ сервера:", raw_text)
+                return None
+                
+            # Extract the valid JSON part of the string
+            json_text = raw_text[json_start_index:]
+            
+            # Parse the extracted, valid JSON
+            response_data = json.loads(json_text)
+            # The custom endpoint wraps the model's output in its own structure
+            content_str = response_data.get("choices", [{}])[0].get("message", {}).get("content", "")
+            if not content_str:
+                st.error("Модель вернула пустой ответ в поле 'content'.")
+                print("Полный ответ сервера:", raw_text)
+                return None
+
+            # 5. Clean the Markdown fences from the content string
+            if content_str.startswith("```"):
+                start = content_str.find('{')
+                end = content_str.rfind('}')
+                if start != -1 and end != -1:
+                    content_str = content_str[start:end+1]
+
+            # 6. Turn the cleaned string into the final Python dictionary
+            keywords = json.loads(content_str)
+            return keywords
+        
+        except (json.JSONDecodeError, ValueError, KeyError) as e:
+            # If direct parsing fails, log the issue and try the complex extraction from the example
+            st.warning(f"Прямой парсинг JSON не удался ({e}), пробую альтернативный метод.")
+            raw_text = response.text
+            start_index = raw_text.find('{')
+            end_index = raw_text.rfind('}') + 1
+            if start_index != -1 and end_index != 0:
+                json_str = raw_text[start_index:end_index]
+                return json.loads(json_str)
+            else:
+                st.error(f"Не удалось извлечь JSON из ответа: {raw_text}")
+                return None
+
+    except requests.exceptions.RequestException as e:
+        st.error(f"Ошибка при обращении к DMZ API ({request_url}): {e}")
+        return None
+    except Exception as e:
+        st.error(f"Произошла непредвиденная ошибка при обработке ответа от AI: {e}")
+        return None
 
 def advanced_search_resumes(search_params, search_filters):
     """
@@ -315,7 +385,7 @@ def advanced_search_resumes(search_params, search_filters):
         st.error("Отсутствует токен доступа для поиска.")
         return {"found": 0, "items": []}
     
-    headers = {"Authorization": f"Bearer {access_token}", "User-Agent": "ForteTalent/1.6"}
+    headers = {"Authorization": f"Bearer {access_token}", "User-Agent": "ForteTalent/1.6 (ddemeubay@fortebank.com)"}
     base_url = "https://api.hh.ru/resumes"
 
     def format_keyword(kw):
@@ -357,7 +427,7 @@ def advanced_search_resumes(search_params, search_filters):
         print(f"[*] Выполняется запрос:\n    {human_readable_url}\n")
         
         try:
-            response = requests.get(base_url, headers=headers, params=current_params, timeout=15)
+            response = requests.get(base_url, headers=headers, params=current_params, **REQUEST_ARGS)
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException as e:
